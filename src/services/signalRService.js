@@ -1,6 +1,6 @@
 import * as signalR from "@microsoft/signalr";
+import {API_BASE_URL} from "../env";
 
-const API_BASE_URL = 'https://localhost:7208'; // Make sure this matches your server URL
 let connection = null;
 let connectionPromise = null;
 
@@ -34,6 +34,7 @@ export const initializeSignalRConnection = () => {
             connection.start()
                 .then(() => {
                     console.log("SignalR connection established successfully");
+                    setupConnectionTest();
                     resolve(connection);
                 })
                 .catch(err => {
@@ -68,9 +69,13 @@ export const joinChat = async (chatId) => {
     console.log("Attempting to join chat:", chatId);
     try {
         const conn = await getConnection();
-        // Convert chatId to string if it's not already
         await conn.invoke("JoinChat", chatId.toString());
         console.log("Successfully joined chat:", chatId);
+
+        // Aggiungi un listener per l'evento "UserJoined"
+        conn.on("UserJoined", (message) => {
+            console.log("User joined chat:", message);
+        });
     } catch (error) {
         console.error("Error joining chat:", error);
         if (error instanceof Error) {
@@ -90,10 +95,23 @@ export const leaveChat = async (chatId) => {
     }
 };
 
+export const sendMessage = async (chatId, message) => {
+    console.log("Attempting to send message to chat:", chatId);
+    try {
+        const conn = await getConnection();
+        await conn.invoke("SendMessage", chatId.toString(), message);
+        console.log("Successfully sent message to chat:", chatId);
+    } catch (error) {
+        console.error("Error sending message:", error);
+    }
+};
+
 export const addSignalRListener = async (eventName, callback) => {
     console.log("Adding SignalR listener for event:", eventName);
     try {
         const conn = await getConnection();
+        // Rimuovi eventuali listener esistenti per evitare duplicati
+        conn.off(eventName);
         conn.on(eventName, callback);
         console.log("SignalR listener added successfully for event:", eventName);
     } catch (error) {
@@ -109,5 +127,17 @@ export const removeSignalRListener = async (eventName, callback) => {
         console.log("SignalR listener removed successfully for event:", eventName);
     } catch (error) {
         console.error("Error removing SignalR listener:", error);
+    }
+};
+
+export const setupConnectionTest = async () => {
+    try {
+        const conn = await getConnection();
+        conn.on("ConnectionTest", (message) => {
+            console.log("Connection test result:", message);
+        });
+        await conn.invoke("TestConnection");
+    } catch (error) {
+        console.error("Error setting up connection test:", error);
     }
 };

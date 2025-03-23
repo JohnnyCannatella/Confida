@@ -1,5 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { sendMessage, getChatHistory } from '../services/api';
+import { Clock, Check, X } from 'lucide-react';
+import {
+    sendMessage,
+    getChatHistory,
+    getChatById,
+    updateMessageAsRead,
+    sendMessageWithAttachment
+} from '../services/api';
 import { SearchIcon } from '@heroicons/react/solid';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -12,7 +19,7 @@ import {
 import { format } from 'date-fns';
 import { it } from 'date-fns/locale';
 
-const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber }) => {
+const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber, canSendMessages, isReadOnly, chatID }) => {
     const [messages, setMessages] = useState([]);
     const [inputMessage, setInputMessage] = useState('');
     const [isSearching, setIsSearching] = useState(false);
@@ -20,54 +27,225 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
     const [canSendMessage, setCanSendMessage] = useState(false);
     const messagesEndRef = useRef(null);
     const [chatId, setChatId] = useState(null);
+    const [attachment, setAttachment] = useState(null);
+    const [previewUrl, setPreviewUrl] = useState(null);
+    const fileInputRef = useRef(null);
+
+
+    const handleRemoveAttachment = () => {
+        setAttachment(null);
+        setPreviewUrl(null);
+        if (fileInputRef.current) {
+            fileInputRef.current.value = '';
+        }
+    };
+
+    const handleFileChange = (e) => {
+        const file = e.target.files[0];
+        setAttachment(file);
+
+        // Crea un'anteprima dell'immagine
+        if (file && file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+                setPreviewUrl(reader.result);
+            };
+            reader.readAsDataURL(file);
+        } else {
+            setPreviewUrl(null);
+        }
+    };
 
     useEffect(() => {
-        const loadMessages = async () => {
-            try {
-                const history = await getChatHistory(phoneNumber);
-                setMessages(history);
-                setCanSendMessage(history.some(msg => msg.isFromCustomer));
-                if (history.length > 0) {
-                    console.log("chat id", history[0].chatId)
-                    setChatId(history[0].chatId);
+        let isSubscribed = true;
+
+        const initializeChat = async () => {
+            let chatData;
+            let newChatId;
+
+            if (chatID) {
+                try {
+                    chatData = await getChatById(chatID);
+                    newChatId = chatID;
+                } catch (error) {
+                    console.error('Errore nel caricamento della chat:', error);
                 }
-            } catch (error) {
-                console.error('Errore nel caricamento della cronologia:', error);
+            } else if (phoneNumber) {
+                try {
+                    const history = await getChatHistory(phoneNumber);
+                    if (history.length > 0) {
+                        newChatId = history[0].chatId;
+                        chatData = { messages: history };
+                    }
+                } catch (error) {
+                    console.error('Errore nel caricamento della cronologia:', error);
+                }
             }
+
+            if (isSubscribed && chatData) {
+                setMessages(chatData.messages);
+                setCanSendMessage(!isReadOnly && chatData.messages.some(msg => msg.isFromCustomer));
+                setChatId(newChatId);
+            }
+
+            return newChatId;
+        };
+
+        const loadMessages = async () => {
+            let messagesData = [];
+            if (chatID) {
+                try {
+                    const chatData = await getChatById(chatID);
+                    messagesData = chatData.messages;
+                    setChatId(chatID);
+                } catch (error) {
+                    console.error('Errore nel caricamento della chat:', error);
+                }
+            } else if (phoneNumber) {
+                try {
+                    const history = await getChatHistory(phoneNumber);
+                    messagesData = history;
+                    if (history.length > 0) {
+                        setChatId(history[0].chatId);
+                    }
+                } catch (error) {
+                    console.error('Errore nel caricamento della cronologia:', error);
+                }
+            }
+
+            // Processa i messaggi per gestire gli allegati
+            const processedMessages = messagesData.map(message => {
+                if (message.attachmentPath) {
+                    const decodedUrl = decodeURIComponent(message.attachmentPath);
+                    return {
+                        ...message,
+                        content: (
+                            <img
+                                src={decodedUrl}
+                                alt="Received image"
+                                style={{ maxWidth: '200px', maxHeight: '200px', cursor: 'pointer' }}
+                                onClick={() => window.open(decodedUrl, '_blank')}
+                            />
+                        )
+                    };
+                }
+                return message;
+            });
+
+            setMessages(processedMessages);
+            setCanSendMessage(!isReadOnly && processedMessages.some(msg => msg.isFromCustomer));
+
         };
 
         loadMessages();
         scrollToBottom();
 
-        const setupSignalR = async () => {
-            console.log("setupSignalR", chatId)
-            if (chatId) {
-                await getConnection(); // Ensure connection is established
-                await joinChat(chatId);
-                console.log("joinChat", chatId)
-                await addSignalRListener("ReceiveMessage", handleReceiveMessage);
+        const setupSignalR = async (newChatId) => {
+            console.log("Setting up SignalR, chatId:", newChatId);
+            if (newChatId) {
+                try {
+                    const connection = await getConnection();
+                    console.log("SignalR connection status:", connection.state);
+
+                    await joinChat(newChatId);
+                    console.log("Joined chat:", newChatId);
+
+                    await addSignalRListener("ReceiveMessage", (message) => {
+                        if (isSubscribed) {
+                            console.log("Received message via SignalR:", message);
+                            handleReceiveMessage(message);
+                        }
+                    });
+
+                    // Aggiungi questo nuovo listener nel setupSignalR
+                    await addSignalRListener("MessageStatusUpdate", (update) => {
+                        if (isSubscribed) {
+                            console.log("Received status update:", update);
+                            setMessages(prevMessages => prevMessages.map(msg =>
+                                // Cerca il messaggio sia per id che per content per maggiore robustezza
+                                (  msg.id === update.messageId || msg.content === update.content) ? {
+                                    ...msg,
+                                    id: update.messageId, // Aggiorna con l'ID reale
+                                    status: update.status
+                                } : msg
+                            ));
+                        }
+                    });
+
+                    // Test the connection
+                    await connection.invoke("TestConnection");
+                } catch (error) {
+                    console.error("Error setting up SignalR:", error);
+                }
+            } else {
+                console.warn("ChatId not available, skipping SignalR setup");
             }
         };
 
-        setupSignalR();
+        const initialize = async () => {
+            let isSubscribed = true;
+            const newChatId = await initializeChat();
+            await loadMessages()
+            //const newChatId = chatID || (messages.length > 0 ? messages[0].chatId : null);
+            await setupSignalR(newChatId);
+
+            scrollToBottom();
+        };
+
+        initialize();
 
         return () => {
+            isSubscribed = false;
             if (chatId) {
                 leaveChat(chatId);
                 removeSignalRListener("ReceiveMessage", handleReceiveMessage);
             }
         };
-    }, [phoneNumber, chatId]);
+    }, [chatID, phoneNumber, isReadOnly]);
 
-    const handleReceiveMessage = (message) => {
-        setMessages(prevMessages => [...prevMessages, message]);
+    const handleReceiveMessage = async (message) => {
+        const messageId = message.id !== 0 ? message.id : uuidv4();
+        if (!canSendMessages){
+            canSendMessages = true;
+            isReadOnly = false;
+        }
+
+        // Gestisci i messaggi con immagini
+        let content = message.content;
+        if (message.attachmentPath) {
+            const decodedUrl = decodeURIComponent(message.attachmentPath);
+            content = (
+                <img
+                    src={decodedUrl}
+                    alt="Received image"
+                    style={{ maxWidth: '200px', maxHeight: '200px', cursor: 'pointer' }}
+                    onClick={() => window.open(decodedUrl, '_blank')}
+                />
+            );
+        }
+
+        setMessages(prevMessages => [...prevMessages, {...message, id: messageId, content}]);
         if (message.isFromCustomer) {
             setCanSendMessage(true);
         }
+        scrollToBottom();
+
+        // Aggiorna il messaggio come letto nel backend
+        try {
+            await updateMessageAsRead(chatId, messageId);
+        } catch (error) {
+            console.error('Errore nell\'aggiornamento dello stato del messaggio:', error);
+        }
     };
 
+    useEffect(() => {
+        scrollToBottom();
+    }, [messages]);
+
     const scrollToBottom = () => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        setTimeout(() => {
+            messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        }, 100); // Piccolo ritardo per assicurarsi che il DOM sia aggiornato
     };
 
     const formatDate = (dateString) => {
@@ -77,7 +255,7 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
 
     const handleSendMessage = async (e) => {
         e.preventDefault();
-        if (!inputMessage.trim() || !canSendMessage) return;
+        if ((!inputMessage.trim() && !attachment) || !canSendMessages || isReadOnly) return;
 
         const newMessage = {
             id: uuidv4(),
@@ -91,16 +269,45 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
         setInputMessage('');
 
         try {
-            const response = await sendMessage({
-                destination: phoneNumber,
-                accountNumber: '1',
-                content: inputMessage,
-            });
+            let response;
+            if (attachment) {
+                // Converti il file in base64
+                const base64 = await convertToBase64(attachment);
 
-            console.log(response)
+                response = await sendMessageWithAttachment({
+                    destination: phoneNumber,
+                    accountNumber: '2',
+                    attachment: {
+                        fileName: attachment.name,
+                        contentType: attachment.type,
+                        content: base64
+                    },
+                    content: inputMessage.trim() // Includi il testo se presente
+                });
+            } else {
+                response = await sendMessage({
+                    destination: phoneNumber,
+                    accountNumber: '2',
+                    content: inputMessage,
+                });
+            }
 
+            console.log(response);
+
+            // Aggiorna il messaggio esistente invece di aggiungerne uno nuovo
             setMessages(prevMessages => prevMessages.map(msg =>
-                msg.id === newMessage.id ? {...msg, status: 'sent'} : msg
+                msg.id === response.messageId ? {
+                    ...msg,
+                    id: response.id,
+                    status: 'sent',
+                    content: attachment ? (
+                        <img
+                            src={URL.createObjectURL(attachment)}
+                            alt="Sent image"
+                            style={{ maxWidth: '200px', maxHeight: '200px' }}
+                        />
+                    ) : inputMessage
+                } : msg
             ));
         } catch (error) {
             console.error('Errore nell\'invio del messaggio:', error);
@@ -108,11 +315,34 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
                 msg.id === newMessage.id ? {...msg, status: 'error'} : msg
             ));
         }
+
+        setAttachment(null);
+        setPreviewUrl(null);
+        if (fileInputRef.current) {
+            fileInputRef.current.value = '';
+        }
     };
 
-    const filteredMessages = messages.filter(message =>
-        message.content.toLowerCase().includes(searchTerm.toLowerCase())
-    );
+    const filteredMessages = messages.filter(message => {
+        if (typeof message.content === 'string') {
+            return message.content.toLowerCase().includes(searchTerm.toLowerCase());
+        } else if (message.attachmentPath) {
+            // Se è un'immagine, mostriamola sempre nel filtro
+            return true;
+        } else {
+            // Se non è né una stringa né un'immagine, non la includiamo nel filtro
+            return false;
+        }
+    });
+
+    const convertToBase64 = (file) => {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.readAsDataURL(file);
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = error => reject(error);
+        });
+    };
 
     return (
         <div className="flex flex-col h-full bg-[#efeae2]">
@@ -132,7 +362,7 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
                     />
                 ) : (
                     <button onClick={() => setIsSearching(true)}>
-                        <SearchIcon className="h-6 w-6 text-gray-600" />
+                        <SearchIcon className="h-6 w-6 text-gray-600"/>
                     </button>
                 )}
             </div>
@@ -160,23 +390,44 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
                                     : 'bg-[#d9fdd3] text-black'
                             }`}
                         >
-                            <p>{message.content}</p>
+                            {typeof message.content === 'string' ? (
+                                <p>{message.content}</p>
+                            ) : message.attachmentPath ? (
+                                <img
+                                    src={decodeURIComponent(message.attachmentPath)}
+                                    alt="Received image"
+                                    style={{ maxWidth: '200px', maxHeight: '200px', cursor: 'pointer' }}
+                                    onClick={() => window.open(decodeURIComponent(message.attachmentPath), '_blank')}
+                                />
+                            ) : (
+                                message.content
+                            )}
                             <div className="text-xs text-gray-500 float-right mt-1 flex items-center">
                                 <span>{formatDate(message.timestamp)}</span>
                                 {!message.isFromCustomer && (
                                     <span className="ml-1">
-                                        {message.status === 'sending' && '🕒'}
-                                        {message.status === 'sent' && '✓'}
-                                        {message.status === 'delivered' && '✓✓'}
-                                        {message.status === 'read' && '✓✓'}
-                                        {message.status === 'error' && '❌'}
+                                        {message.status === 'Sending'   && <Clock className="w-3 h-3" />}
+                                        {message.status === 'Sent' || message.status === 'Submitted' && <Check className="w-3 h-3" />}
+                                        {message.status === 'Delivered' && (
+                                            <div className="flex -space-x-1">
+                                                <Check className="w-3 h-3" />
+                                                <Check className="w-3 h-3" />
+                                            </div>
+                                        )}
+                                        {message.status === 'Read' && (
+                                            <div className="flex -space-x-1">
+                                                <Check className="w-3 h-3 text-blue-500" />
+                                                <Check className="w-3 h-3 text-blue-500" />
+                                            </div>
+                                        )}
+                                        {message.status === 'Failed' && <X className="w-3 h-3 text-red-500" />}
                                     </span>
                                 )}
                             </div>
                         </div>
                     </div>
                 ))}
-                <div ref={messagesEndRef} />
+                <div ref={messagesEndRef}/>
             </div>
 
             {/* Input area */}
@@ -187,19 +438,51 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber 
                         value={inputMessage}
                         onChange={(e) => setInputMessage(e.target.value)}
                         className="flex-1 bg-transparent text-black border-none rounded-l-full py-2 px-4 focus:outline-none"
-                        placeholder="Scrivi un messaggio..."
-                        disabled={!canSendMessage}
+                        placeholder={isReadOnly ? "Chat in sola lettura" : "Scrivi un messaggio..."}
+                        disabled={!canSendMessages || isReadOnly}
+                    />
+                    {/*<input
+                        type="file"
+                        ref={fileInputRef}
+                        onChange={handleFileChange}
+                        className="hidden"
+                        accept="image/*,application/pdf"
                     />
                     <button
-                        type="submit"
-                        className={`${canSendMessage ? 'bg-[#00a884] hover:bg-[#02735e]' : 'bg-gray-400 cursor-not-allowed'} text-white rounded-full p-2 mx-1`}
-                        disabled={!canSendMessage}
+                        type="button"
+                        onClick={() => fileInputRef.current.click()}
+                        className="text-gray-500 hover:text-gray-700 px-2"
                     >
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                        📎
+                    </button>*/}
+                    <button
+                        type="submit"
+                        className={`${(canSendMessages && !isReadOnly && (inputMessage.trim() || attachment)) ? 'bg-[#00a884] hover:bg-[#02735e]' : 'bg-gray-400 cursor-not-allowed'} text-white rounded-full p-2 mx-1`}
+                        disabled={!canSendMessages || isReadOnly || (!inputMessage.trim() && !attachment)}
+                    >
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                             xmlns="http://www.w3.org/2000/svg">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                  d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
                         </svg>
                     </button>
                 </div>
+                {previewUrl && (
+                    <div className="mt-2 relative">
+                        <img src={previewUrl} alt="Preview" style={{maxWidth: '200px', maxHeight: '200px'}}/>
+                        <button
+                            type="button"
+                            onClick={handleRemoveAttachment}
+                            className="absolute top-0 right-0 bg-red-500 text-white rounded-full p-1 m-1 hover:bg-red-600"
+                        >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                                 xmlns="http://www.w3.org/2000/svg">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                      d="M6 18L18 6M6 6l12 12"/>
+                            </svg>
+                        </button>
+                    </div>
+                )}
             </form>
         </div>
     );

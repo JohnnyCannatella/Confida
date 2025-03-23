@@ -13,7 +13,7 @@ const TemplateSelector = ({ onSelectTemplate, phoneNumber, onBack }) => {
     useEffect(() => {
         const fetchTemplates = async () => {
             try {
-                const socialProfileId = '1'; // Sostituisci con l'ID effettivo o passa come prop
+                const socialProfileId = '2'; // Sostituisci con l'ID effettivo o passa come prop
                 const data = await getTemplates(socialProfileId);
                 setTemplates(data);
                 setLoading(false);
@@ -33,17 +33,58 @@ const TemplateSelector = ({ onSelectTemplate, phoneNumber, onBack }) => {
 
     const handleTemplateSelect = async (template) => {
         try {
+            // Estrai i parametri dall'URL
+            const urlParams = new URLSearchParams(window.location.search);
+            const name = urlParams.get('name');
+            const surname = urlParams.get('surname');
+
+            // Verifica se i parametri esistono
+            const customer = {
+                firstName: name || '',
+                lastName: surname || ''
+            };
+            const templateParams = [
+                customer.firstName,  // Primo parametro: Nome del cliente
+                customer.lastName    // Secondo parametro: Cognome del cliente
+            ];
+
             await sendMessage({
                 destination: phoneNumber,
-                accountNumber: '1', // Assicurati che questo sia il valore corretto
+                accountNumber: '2', // Assicurati che questo sia il valore corretto
                 template: template.id,
+                templateParams: templateParams,
                 content: template.elementName // O qualsiasi altro contenuto appropriato
             });
+
             onSelectTemplate(template);
             toast.success('Template inviato con successo!');
         } catch (error) {
+            // Log error details
             console.error('Errore nell\'invio del messaggio template:', error);
-            toast.error('Errore nell\'invio del messaggio all\'utente')
+
+            if (error.response && error.response.data && error.response.data.errors) {
+                const errors = error.response.data.errors;
+
+                // Gestione per array di errori
+                if (Array.isArray(errors)) {
+                    toast.error('Errore nell\'invio del messaggio all\'utente: ' + errors.join(', '));
+                }
+                // Gestione per stringhe o oggetti
+                else if (typeof errors === 'string') {
+                    toast.error('Errore nell\'invio del messaggio all\'utente: ' + errors);
+                } else if (typeof errors === 'object') {
+                    const errorMessages = Object.values(errors).flat().join(', ');
+                    toast.error('Errore nell\'invio del messaggio all\'utente: ' + errorMessages);
+                } else {
+                    toast.error('Errore sconosciuto nell\'invio del messaggio.');
+                }
+            }
+            // Gestione di altri errori (es. problemi di rete)
+            else if (error.message) {
+                toast.error('Errore: ' + error.message);
+            } else {
+                toast.error('Si è verificato un errore sconosciuto. Riprova.');
+            }
         }
     };
 

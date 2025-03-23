@@ -4,8 +4,10 @@ import Header from "./components/Header";
 import TemplateSelector from "./components/TemplateSelector";
 import ChatInterface from "./components/ChatInterface";
 import CreateTemplateModal from "./components/CreateTemplateModal";
-import { getChatHistory } from './services/api';
+import {archiveChat, getChatById, getChatHistory} from './services/api';
 import {initializeSignalRConnection} from "./services/signalRService";
+import {toast} from "react-toastify";
+import ChatSelectorModal from "./components/ChatSelectorModal";
 
 function App() {
     const [selectedTemplate, setSelectedTemplate] = useState(null);
@@ -16,20 +18,48 @@ function App() {
     const { phoneNumber } = useParams();
     const navigate = useNavigate();
     const location = useLocation();
+    const [showTimeoutModal, setShowTimeoutModal] = useState(false);
+    const [isReadOnly, setIsReadOnly] = useState(false);
+    const [isChatSelectorOpen, setIsChatSelectorOpen] = useState(false);
+    const [selectedReadOnlyChat, setSelectedReadOnlyChat] = useState(null);
+    const { chatId } = useParams();
 
+    const ChatTimeoutModal = ({ onReadOnly, onNewChat }) => (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center">
+            <div className="bg-white p-6 rounded-lg">
+                <h2 className="text-xl mb-4">La chat è stata inattiva per più di 24 ore</h2>
+                <p className="mb-4">Cosa vorresti fare?</p>
+                <div className="flex justify-around">
+                    <button
+                        onClick={onReadOnly}
+                        className="bg-blue-500 text-white px-4 py-2 rounded"
+                    >
+                        Visualizza in sola lettura
+                    </button>
+                    <button
+                        onClick={onNewChat}
+                        className="bg-green-500 text-white px-4 py-2 rounded"
+                    >
+                        Inizia nuova conversazione
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
     useEffect(() => {
         initializeSignalRConnection().catch(console.error);
     }, []);
 
     useEffect(() => {
         const loadChatHistory = async () => {
-            if (location.pathname.startsWith('/templates')) {
-                setShowChat(false);
+            if (!phoneNumber) {
+                console.log("Non è presente il numero di telefono nell'indirizzo")
+                toast.error("Non è presente il numero di telefono nell'indirizzo")
                 return;
             }
 
-            if (!phoneNumber) {
-                navigate('/templates');
+            if (location.pathname.startsWith('/templates')) {
+                setShowChat(false);
                 return;
             }
 
@@ -50,23 +80,40 @@ function App() {
                             setSelectedTemplate({ id: 'history', name: 'Chat History' });
                             setCanSendMessages(true);
                         } else {
-                            navigate(`/templates/${phoneNumber}`);
+                            //await archiveChat(phoneNumber);
+                            setShowTimeoutModal(true);
                         }
                     } else {
                         setShowChat(true);
                         setCanSendMessages(false);
                     }
                 } else {
+                    toast.warning('Tutte le chat risultano archiviate indirizzamento alla nuova chat')
                     navigate(`/templates/${phoneNumber}`);
                 }
             } catch (error) {
                 console.error('Errore nel caricamento della cronologia:', error);
-                navigate(`/templates/${phoneNumber}`);
+                toast.error("Non è presente il numero di telefono nell'indirizzo")
+                //navigate(`/templates/${phoneNumber}`);
             }
         };
 
         loadChatHistory();
     }, [phoneNumber, navigate, location]);
+
+    const handleReadOnly = async () => {
+        const history = await getChatHistory(phoneNumber);
+        setChatHistory(history);
+        setIsReadOnly(true);
+        setShowTimeoutModal(false);
+        setSelectedTemplate({id: 'history', name: 'Chat History'});
+        setShowChat(true);
+        setCanSendMessages(false);
+    };
+    const handleNewChat = () => {
+        setShowTimeoutModal(false);
+        navigate(`/templates/${phoneNumber}`);
+    };
 
     const handleCreateTemplate = () => {
         setIsCreateTemplateModalOpen(true);
@@ -87,17 +134,69 @@ function App() {
         }
     };
 
+    const handleViewAllChats = () => {
+        setIsChatSelectorOpen(true);
+    };
+
+    const handleSelectChat = async (chat) => {
+        setIsChatSelectorOpen(false);
+        setSelectedReadOnlyChat(chat);
+        setIsReadOnly(true);
+        setShowChat(true);
+        setCanSendMessages(false);
+
+        try {
+            const chatData = await getChatById(chat.id);
+            setChatHistory(chatData.messages);
+            navigate(`/chat/${chat.id}`); // Modifica qui: usa l'ID della chat invece del numero di telefono
+        } catch (error) {
+            console.error('Errore nel caricamento della chat:', error);
+            toast.error('Errore nel caricamento della chat');
+        }
+    };
+
+    useEffect(() => {
+        const loadChat = async () => {
+            if (chatId) {
+                try {
+                    const chatData = await getChatById(chatId);
+                    setChatHistory(chatData.messages);
+                    setShowChat(true);
+                    setIsReadOnly(true);
+                    setCanSendMessages(false);
+                } catch (error) {
+                    console.error('Errore nel caricamento della chat:', error);
+                    toast.error('Errore nel caricamento della chat');
+                }
+            }
+        };
+
+        loadChat();
+    }, [chatId]);
+
     return (
         <div className="h-screen flex flex-col bg-gray-100">
-            {(!showChat && !selectedTemplate) && <Header onCreateTemplate={handleCreateTemplate} />}
+            <Header
+                onCreateTemplate={handleCreateTemplate}
+                onViewAllChats={handleViewAllChats}
+                phoneNumber={phoneNumber}
+            />
             <div className="flex-1 overflow-hidden">
+                {showTimeoutModal && (
+                    <ChatTimeoutModal
+                        onReadOnly={handleReadOnly}
+                        onNewChat={handleNewChat}
+                    />
+                )}
                 {showChat ? (
                     <ChatInterface
                         selectedTemplate={selectedTemplate}
                         onBack={handleBack}
                         initialMessages={chatHistory || []}
-                        phoneNumber={phoneNumber}
+                        phoneNumber={phoneNumber || (selectedReadOnlyChat && selectedReadOnlyChat.phoneNumber)}
                         canSendMessages={canSendMessages}
+                        isReadOnly={isReadOnly}
+                        chatId={chatId} // Passa l'ID della chat
                     />
                 ) : (
                     <TemplateSelector onSelectTemplate={handleSelectTemplate} phoneNumber={phoneNumber} />
@@ -106,6 +205,12 @@ function App() {
             <CreateTemplateModal
                 isOpen={isCreateTemplateModalOpen}
                 onClose={() => setIsCreateTemplateModalOpen(false)}
+            />
+            <ChatSelectorModal
+                isOpen={isChatSelectorOpen}
+                onClose={() => setIsChatSelectorOpen(false)}
+                onSelectChat={handleSelectChat}
+                phoneNumber={phoneNumber}
             />
         </div>
     );
