@@ -1,11 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Clock, Check, X } from 'lucide-react';
+import { Clock, Check, X, FileText, Eye, Search } from "lucide-react";
 import {
     sendMessage,
     getChatHistory,
     getChatById,
     updateMessageAsRead,
-    sendMessageWithAttachment
+    sendMessageWithAttachment, getTemplates
 } from '../services/api';
 import { SearchIcon } from '@heroicons/react/solid';
 import { v4 as uuidv4 } from 'uuid';
@@ -18,6 +18,16 @@ import {
 } from "../services/signalRService";
 import { format } from 'date-fns';
 import { it } from 'date-fns/locale';
+import Button from "../components/ui/Button";
+import Card from "../components/ui/Card";
+import {
+    Dialog,
+    DialogContent,
+    DialogHeader,
+    DialogTitle,
+    DialogDescription,
+    DialogFooter,
+} from "./ui/Dialog";
 
 const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber, canSendMessages, isReadOnly, chatID }) => {
     const [messages, setMessages] = useState([]);
@@ -25,12 +35,18 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
     const [isSearching, setIsSearching] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [canSendMessage, setCanSendMessage] = useState(false);
+    const [data, setData] = useState('');
     const messagesEndRef = useRef(null);
     const [chatId, setChatId] = useState(null);
     const [attachment, setAttachment] = useState(null);
     const [previewUrl, setPreviewUrl] = useState(null);
     const fileInputRef = useRef(null);
-
+    const [templates, setTemplates] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
+    const [templateModalOpen, setTemplateModalOpen] = useState(false);
+    const [templateSearch, setTemplateSearch] = useState("");
+    const [previewTemplate, setPreviewTemplate] = useState();
 
     const handleRemoveAttachment = () => {
         setAttachment(null);
@@ -40,20 +56,70 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
         }
     };
 
-    const handleFileChange = (e) => {
-        const file = e.target.files[0];
-        setAttachment(file);
+    // Funzione di invio specifica per template
+    const handleTemplateSend = async (template) => {
+        // Usa la stessa funzione d'invio normale
+        if (!canSendMessages || isReadOnly) return;
 
-        // Crea un'anteprima dell'immagine
-        if (file && file.type.startsWith('image/')) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-                setPreviewUrl(reader.result);
-            };
-            reader.readAsDataURL(file);
-        } else {
-            setPreviewUrl(null);
+        const newMessage = {
+            id: uuidv4(),
+            content: template.elementName,
+            isFromCustomer: false,
+            timestamp: new Date().toISOString(),
+            status: "sending",
+        };
+        setMessages((prev) => [...prev, newMessage]);
+        setInputMessage(""); // azzera input
+        // Invio lato API
+        try {
+            setTemplateModalOpen(false);
+
+            const response = await sendMessage({
+                destination: phoneNumber,
+                accountNumber: "2",
+                template: template.id,
+                content: template.elementName,
+            });
+
+
+            // Aggiorna lo stato su sent/delivered/etc
+/*            setMessages((prev) =>
+                prev.map((msg) =>
+                    msg.id === newMessage.id
+                        ? {
+                            ...msg,
+                            id: response.id || newMessage.id,
+                            status: "sent",
+                            content: template.content,
+                        }
+                        : msg
+                )
+            );*/
+
+            setMessages(prevMessages => prevMessages.map(msg =>
+                msg.id === response.messageId ? {
+                    ...msg,
+                    id: response.id,
+                    status: 'sent',
+                    content: attachment ? (
+                        <img
+                            src={URL.createObjectURL(attachment)}
+                            alt="Sent image"
+                            style={{ maxWidth: '200px', maxHeight: '200px' }}
+                        />
+                    ) : inputMessage
+                } : msg
+            ));
+        } catch (error) {
+            setMessages((prev) =>
+                prev.map((msg) =>
+                    msg.id === newMessage.id ? { ...msg, status: "error" } : msg
+                )
+            );
         }
+        setAttachment(null);
+        setPreviewUrl(null);
+        setTemplateModalOpen(false);
     };
 
     useEffect(() => {
@@ -75,6 +141,8 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
                     const history = await getChatHistory(phoneNumber);
                     if (history.length > 0) {
                         newChatId = history[0].chatId;
+                        let chatId = await getChatById(history[0].chatId);
+                        setData(formatDate(chatId.lastCustomerMessageTime))
                         chatData = { messages: history };
                     }
                 } catch (error) {
@@ -250,6 +318,10 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
 
     const formatDate = (dateString) => {
         const date = new Date(dateString);
+
+        // Aggiungi 2 ore per compensare il fuso orario
+        date.setHours(date.getHours() + 2);
+
         return format(date, "d MMMM yyyy, HH:mm", { locale: it });
     };
 
@@ -344,13 +416,45 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
         });
     };
 
+    const fetchTemplates = async () => {
+        try {
+            setLoading(true);
+            setError(null);
+            const socialProfileId = "2";
+            const data = await getTemplates(socialProfileId); // tua funzione API
+            setTemplates(data);
+            setLoading(false);
+        } catch (err) {
+            setError("Errore nel caricamento dei template");
+            setLoading(false);
+            //showT("error", "Errore nel caricamento dei template");
+        }
+    };
+    // Carica on open
+    useEffect(() => {
+        if (templateModalOpen) fetchTemplates();
+        // eslint-disable-next-line
+    }, [templateModalOpen]);
+
+// Filtro template appena presi da API!
+    const filteredTemplates = templates.filter((tpl) =>
+        tpl.elementName.toLowerCase().includes(templateSearch.toLowerCase())
+    );
+
+    const handlePreview = (template) => setPreviewTemplate(template);
+    const handleClosePreview = () => setPreviewTemplate(undefined);
+
     return (
         <div className="flex flex-col h-full bg-[#efeae2]">
             {/* Header */}
-            <div className="bg-[#f0f2f5] py-2 px-4 flex items-center">
-                <div className="w-10 h-10 bg-gray-300 rounded-full mr-3 flex-shrink-0"></div>
-                <div className="flex-grow">
-                    <h2 className="font-semibold text-gray-800">{phoneNumber}</h2>
+            <div className="bg-[#f0f2f5] py-1 px-10 flex items-center">
+                <div className="flex-grow ">
+                    <h3 className="font-semibold text-gray-800 flex items-center">
+                        Chat del {data}
+                        <span className="ml-3 px-2 py-1 text-xs font-bold text-white bg-green-500 rounded-full shadow-sm">
+                            In Corso
+                        </span>
+                    </h3>
                 </div>
                 {isSearching ? (
                     <input
@@ -433,6 +537,18 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
             {/* Input area */}
             <form onSubmit={handleSendMessage} className="bg-[#f0f2f5] p-2">
                 <div className="flex items-center bg-white rounded-full">
+                    {/* Bottone per modale template */}
+                    <button
+                        type="button"
+                        aria-label="Apri template"
+                        variant="ghost"
+                        className="p-2 rounded-full text-green-500 hover:bg-muted-foreground/10"
+                        onClick={() => setTemplateModalOpen(true)}
+                        disabled={!canSendMessages || isReadOnly}
+                    >
+                        <FileText />
+                    </button>
+
                     <input
                         type="text"
                         value={inputMessage}
@@ -484,6 +600,124 @@ const ChatInterface = ({ selectedTemplate, onBack, initialMessages, phoneNumber,
                     </div>
                 )}
             </form>
+            {/* Dialog template */}
+            <Dialog open={templateModalOpen} onOpenChange={setTemplateModalOpen}>
+                <DialogContent className="max-w-xl">
+                    <DialogHeader>
+                        <DialogTitle>Seleziona un template</DialogTitle>
+                        <DialogDescription>
+                            Scegli un messaggio predefinito da inviare oppure visualizza anteprima.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div>
+                        <div className="flex space-x-2 items-center mb-2">
+                            <Search className="w-5 h-5 text-gray-400" />
+                            <input
+                                value={templateSearch}
+                                onChange={(e) => setTemplateSearch(e.target.value)}
+                                placeholder="Cerca template..."
+                                className="w-full px-2 py-1 border rounded focus:outline-none"
+                                disabled={loading}
+                                aria-label="Cerca template"
+                            />
+                        </div>
+                        <div className="overflow-y-auto max-h-64 space-y-1" tabIndex={0}>
+                            {/* Loading */}
+                            {loading && (
+                                <div className="text-center py-6 text-gray-500">Caricamento template...</div>
+                            )}
+
+                            {/* Errore */}
+                            {error && (
+                                <div className="text-center py-6 text-red-500">{error}</div>
+                            )}
+
+                            {/* Nessun risultato */}
+                            {!loading && !error && filteredTemplates.length === 0 && (
+                                <div className="text-center text-sm text-gray-500 mt-4">
+                                    Nessun template trovato
+                                </div>
+                            )}
+
+                            {/* Lista */}
+                            {!loading &&
+                                !error &&
+                                filteredTemplates.map((template) => (
+                                    <Card
+                                        key={template.id}
+                                        className="flex items-center justify-between px-3 py-2 mb-1 hover:bg-[#f0f2f5] transition duration-100"
+                                        tabIndex={0}
+                                        aria-label={`Seleziona template ${template.elementName}`}
+                                        role="option"
+                                    >
+                                        <div className="flex items-center">
+                                            <div className="bg-[#25d366] rounded-full p-2 mr-3">
+                                                <FileText className="text-white" />
+                                            </div>
+                                            <div>
+                                                <h3 className="text-xs font-medium stext-gray-800 dark:text-white">
+                                                    {template.elementName}
+                                                </h3>
+                                                <p className="text-xs text-gray-600 dark:text-gray-300 truncate max-w-[180px]">
+                                                    {template.body}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <Button
+                                                title="Anteprima Template"
+                                                size="icon"
+                                                variant="ghost"
+                                                aria-label="Anteprima template"
+                                                onClick={() => handlePreview(template)}
+                                            >
+                                                <Eye />
+                                            </Button>
+                                            <Button
+                                                title="Invia Template"
+                                                size="sm"
+                                                className="bg-green-500 hover:bg-green-600 text-white"
+                                                onClick={() => handleTemplateSend(template)}
+                                            >
+                                                Invia
+                                            </Button>
+                                        </div>
+                                    </Card>
+                                ))}
+                        </div>
+                    </div>
+                    <DialogFooter>
+                        <Button
+                            variant="secondary"
+                            onClick={() => setTemplateModalOpen(false)}
+                        >
+                            Chiudi
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            {/* Dialog per l’anteprima template */}
+            <Dialog open={!!previewTemplate} onOpenChange={handleClosePreview}>
+                <DialogContent className="max-w-2xl h-full" aria-modal="true" aria-label="Anteprima template">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {previewTemplate?.elementName || "Anteprima template"}
+                        </DialogTitle>
+                    </DialogHeader>
+                    <div className="p-3 bg-muted rounded border text-foreground whitespace-pre-line max-h-60 overflow-y-auto">
+                        {previewTemplate?.data}
+                    </div>
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={handleClosePreview}
+                            aria-label="Chiudi anteprima"
+                        >
+                            <X className="mr-1 w-4 h-4" /> Chiudi
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };

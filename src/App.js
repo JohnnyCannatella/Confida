@@ -4,10 +4,10 @@ import Header from "./components/Header";
 import TemplateSelector from "./components/TemplateSelector";
 import ChatInterface from "./components/ChatInterface";
 import CreateTemplateModal from "./components/CreateTemplateModal";
-import {archiveChat, getChatById, getChatHistory} from './services/api';
+import {getChatById, getChatHistory} from './services/api';
 import {initializeSignalRConnection} from "./services/signalRService";
-import {toast} from "react-toastify";
 import ChatSelectorModal from "./components/ChatSelectorModal";
+import Toast from "./components/Toast";
 
 function App() {
     const [selectedTemplate, setSelectedTemplate] = useState(null);
@@ -22,7 +22,15 @@ function App() {
     const [isReadOnly, setIsReadOnly] = useState(false);
     const [isChatSelectorOpen, setIsChatSelectorOpen] = useState(false);
     const [selectedReadOnlyChat, setSelectedReadOnlyChat] = useState(null);
+    const [toasts, setToasts] = useState([]);
     const { chatId } = useParams();
+    const showToast = (type, message) => {
+        const id = Date.now();
+        setToasts(prev => [...prev, { id, type, message }]);
+
+        // Auto-rimuove il toast dopo 3s
+        setTimeout(() => setToasts(prev => prev.filter((t) => t.id !== id)), 3000);
+    };
 
     const ChatTimeoutModal = ({ onReadOnly, onNewChat }) => (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center">
@@ -54,7 +62,7 @@ function App() {
         const loadChatHistory = async () => {
             if (!phoneNumber) {
                 console.log("Non è presente il numero di telefono nell'indirizzo")
-                toast.error("Non è presente il numero di telefono nell'indirizzo")
+                showToast("error", "Non è presente il numero di telefono nell'indirizzo");
                 return;
             }
 
@@ -88,12 +96,12 @@ function App() {
                         setCanSendMessages(false);
                     }
                 } else {
-                    toast.warning('Tutte le chat risultano archiviate indirizzamento alla nuova chat')
+                    showToast("warning", "Tutte le chat risultano archiviate. Indirizzamento alla nuova chat");
                     navigate(`/templates/${phoneNumber}`);
                 }
             } catch (error) {
                 console.error('Errore nel caricamento della cronologia:', error);
-                toast.error("Non è presente il numero di telefono nell'indirizzo")
+                showToast("error", "Errore nel caricamento della cronologia");
                 //navigate(`/templates/${phoneNumber}`);
             }
         };
@@ -151,7 +159,7 @@ function App() {
             navigate(`/chat/${chat.id}`); // Modifica qui: usa l'ID della chat invece del numero di telefono
         } catch (error) {
             console.error('Errore nel caricamento della chat:', error);
-            toast.error('Errore nel caricamento della chat');
+            showToast("error", "Errore nel caricamento della chat");
         }
     };
 
@@ -166,7 +174,9 @@ function App() {
                     setCanSendMessages(false);
                 } catch (error) {
                     console.error('Errore nel caricamento della chat:', error);
-                    toast.error('Errore nel caricamento della chat');
+                    alert('Errore nel caricamento della chat');
+
+                    //toast.error('Errore nel caricamento della chat');
                 }
             }
         };
@@ -199,7 +209,7 @@ function App() {
                         chatId={chatId} // Passa l'ID della chat
                     />
                 ) : (
-                    <TemplateSelector onSelectTemplate={handleSelectTemplate} phoneNumber={phoneNumber} />
+                    <TemplateSelector onSelectTemplate={handleSelectTemplate} phoneNumber={phoneNumber} onBack={handleBack} />
                 )}
             </div>
             <CreateTemplateModal
@@ -212,6 +222,8 @@ function App() {
                 onSelectChat={handleSelectChat}
                 phoneNumber={phoneNumber}
             />
+            {/* Notifiche personalizzate */}
+            <Toast toasts={toasts} />
         </div>
     );
 }

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { getAllChats, getChatById } from '../services/api';
-import { toast } from "react-toastify";
-import ChatInterface from './ChatInterface';
+import { getAllChats } from '../services/api';
 import ChatHistory from "./ChatHistory";
-import {useNavigate} from "react-router-dom"; // Assicurati che il percorso sia corretto
+import {useLocation, useNavigate} from "react-router-dom"; // Assicurati che il percorso sia corretto
+import Toast from "./Toast";
+import {format} from "date-fns";
+import {it} from "date-fns/locale";
 
 const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
     const [inputPhoneNumber, setInputPhoneNumber] = useState(phoneNumber || '');
@@ -13,6 +14,15 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
     const [selectedChat, setSelectedChat] = useState(null);
     const [chatHistory, setChatHistory] = useState([]);
     const navigate = useNavigate();
+    const location = useLocation();
+    const [toasts, setToasts] = useState([]);
+    const showToast = (type, message) => {
+        const id = Date.now();
+        setToasts(prev => [...prev, { id, type, message }]);
+
+        // Auto-rimuove il toast dopo 3s
+        setTimeout(() => setToasts(prev => prev.filter((t) => t.id !== id)), 3000);
+    };
 
     const fetchChats = async () => {
         setLoading(true);
@@ -20,7 +30,7 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
         try {
             const data = await getAllChats(inputPhoneNumber);
             if (!data || data.length === 0) {
-                toast.error("Non è stata trovata una cronologia chat per questo numero");
+                showToast('error', 'Non è stata trovata una cronologia chat per questo numero');
                 setChats([]);
             } else {
                 setChats(data);
@@ -28,7 +38,7 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
         } catch (error) {
             console.error('Error fetching chats:', error);
             setError('Impossibile caricare le chat. Riprova più tardi.');
-            toast.error('Errore nel caricamento delle chat');
+            showToast('error', 'Errore nel caricamento delle chat');
         } finally {
             setLoading(false);
         }
@@ -36,14 +46,19 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
 
     const handleSelectChat = (chat) => {
         if (chat && chat.id) {
-            navigate(`/chat-history/${chat.id}?chatId=${chat.id}`);
+            // Includi lo stato con il percorso corrente come "from"
+            const currentPath = location.pathname;
+
+            navigate(`/chat-history/${chat.id}`, {
+                state: { from: currentPath }
+            });
+
             onClose();
         } else {
             console.error('Chat or chat.id is undefined');
-            toast.error('Errore: ID della chat non valido');
+            showToast('error', 'Errore: ID della chat non valido');
         }
     };
-
 
     /*const handleSelectChat = async (chat) => {
         try {
@@ -64,6 +79,14 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
     const handleBack = () => {
         setSelectedChat(null);
         setChatHistory([]);
+    };
+    const formatDate = (dateString) => {
+        const date = new Date(dateString);
+
+        // Aggiungi 2 ore per compensare il fuso orario
+        date.setHours(date.getHours() + 2);
+
+        return format(date, "d MMMM yyyy, HH:mm", { locale: it });
     };
 
     if (!isOpen) return null;
@@ -110,7 +133,7 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
                             onClick={() => handleSelectChat(chat)}
                             className="p-2 hover:bg-gray-100 cursor-pointer"
                         >
-                            Chat del {new Date(chat.lastCustomerMessageTime).toLocaleString()}
+                            Chat del {formatDate(chat.lastCustomerMessageTime)}
                         </div>
                     ))}
                 </div>
@@ -121,6 +144,8 @@ const ChatSelectorModal = ({ isOpen, onClose, phoneNumber }) => {
                     Chiudi
                 </button>
             </div>
+            {/* Notifiche personalizzate */}
+            <Toast toasts={toasts} />
         </div>
     );
 };
